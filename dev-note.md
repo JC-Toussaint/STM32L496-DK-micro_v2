@@ -22,11 +22,11 @@ Projet de référence : `../STM32L496-DK-micro_v1` (lui-même dérivé de `../ST
 | Fichier | Rôle |
 |---|---|
 | `Core/Src/main.c` | Horloges + application (dans les blocs `USER CODE`) |
-| `Core/Src/stm32l4xx_it.c` | Handlers `DMA1_Channel4_IRQHandler` et `DMA1_Channel5_IRQHandler` (audio), `DMA1_Channel1_IRQHandler` (DMA de la PSRAM, v2), diagnostic du HardFault |
+| `Core/Src/stm32l4xx_it.c` | Handlers `DMA1_Channel4_IRQHandler` et `DMA1_Channel5_IRQHandler` (audio), diagnostic du HardFault |
 | `Core/Src/stm32l4xx_hal_msp.c` | `HAL_MspInit` seul : les autres MSP (DFSDM, SAI, FMC, I2C2) sont dans le BSP |
 | `Core/Inc/stm32l4xx_hal_conf.h` | Modules HAL activés : CORTEX, DFSDM, DMA, EXTI, FLASH, GPIO, I2C, PWR, RCC, SAI, SRAM, TIM |
 | `STM32L496AGIX_FLASH.ld` | Script de linker ST, avec un tas de 8 Ko et une pile de 4 Ko |
-| `Drivers/BSP/STM32L496G-Discovery/` | `discovery` (LED, joystick, I2C2, bus FMC de l'écran), `lcd`, `io` (MFX), `audio`, **`sram`** (PSRAM, v2) |
+| `Drivers/BSP/STM32L496G-Discovery/` | `discovery` (LED, joystick, I2C2, bus FMC de l'écran), `lcd`, `io` (MFX), `audio` |
 | `scripts/psram_to_wav.py` | Conversion d'un dump de la PSRAM en fichier WAV stéréo (v2) |
 | `Drivers/BSP/Components/` | `st7789h2` (écran), `mfxstm32l152` (expandeur d'E/S), `cs42l51` (codec, référencé par le BSP audio), `Common` |
 | `Utilities/Fonts/` | Polices du BSP, **incluses par `stm32l496g_discovery_lcd.c`**. Ne pas les ajouter à la compilation, sinon les symboles sont définis deux fois. |
@@ -37,7 +37,7 @@ Fonctions principales de `main.c` :
 - `App_Mic_Init()` : initialise le DFSDM, enregistre les callbacks, puis lance l'enregistrement DMA.
 - `App_Mic_ProcessHalf()` : **c'est là qu'on ajoute son propre traitement audio** (appelée sous interruption tous les 256 échantillons, soit 16 ms).
 - `App_LCD_DrawLevels()` : dessine les vu-mètres, depuis la boucle principale.
-- v2, `App_Rec_Init()` : appelle `App_PSRAM_Init()` (init FMC NE2 + test), dimensionne l'anneau et le chronogramme, puis écrit l'en-tête.
+- v2, `App_Rec_Init()` : appelle `App_PSRAM_Init()` (init FMC NE2 par `App_PSRAM_FMC_Init()`, puis test), dimensionne l'anneau et le chronogramme, puis écrit l'en-tête.
 - v2, `App_Rec_Store()` : copie un demi-buffer dans l'anneau. Elle est appelée sous IT depuis `App_Mic_ProcessHalf()`.
 - v2, `App_Plot_Update()` / `App_Plot_Column()` : relisent en PSRAM les blocs d'une colonne terminée et la tracent, depuis la boucle principale.
 - v2, `App_Joy_Poll()` : scrute le bouton SEL et bascule pause/enregistrement (`App_Rec_SetPaused()`).
@@ -81,16 +81,27 @@ Ordre d'initialisation : LED2 → écran (MFX + FMC NE1) → PSRAM (FMC NE2) →
 - Composant : **IS66WV51216EBLL-70** (ISSI), une PSRAM asynchrone de 512 K × 16 bits, soit **1 Mo**. Elle s'utilise comme une SRAM : le rafraîchissement est interne et invisible.
 - Elle est câblée sur le **FMC, banque 1, NE2 (PG9)** et mappée à **0x64000000–0x640FFFFF**. L'écran est sur NE1 (0x60000000). Les deux partagent le bus de données D0‑D15, NOE/NWE et la ligne A18 (PD13), qui sert de ligne RS à l'écran. Seul le chip select les distingue.
 - Bus 16 bits, adresses A0‑A18 (PF0‑5, PF12‑15, PG0‑5, PD11‑13), octets sélectionnés par NBL0/NBL1 (PE0/PE1). Les accès 8 et 32 bits marchent : le FMC les découpe ou les masque.
-- `BSP_SRAM_Init()` (`stm32l496g_discovery_sram.c`) configure tout : GPIO en AF12, VDDIO2 (port G), timings en mode A (ADDSET = 5, DATAST = 3, BUSTURN = 1 à 80 MHz, soit 60/30/12 ns). Il initialise aussi un DMA **mémoire → mémoire sur DMA1_Channel1** et active son IT (priorité 5). L'application ne s'en sert pas, mais un handler a été ajouté dans `stm32l4xx_it.c` au cas où (`BSP_SRAM_ReadData_DMA`/`WriteData_DMA`).
-- Attention : dans `stm32l496g_discovery_sram.h`, `SRAM_DEVICE_SIZE` vaut 0x80000 avec le commentaire « MBytes ». C'est en réalité un nombre de **mots de 16 bits** (512 K). L'application ne s'appuie pas sur cette constante et mesure la taille elle-même.
+- **Init faite par l'application** (`App_PSRAM_FMC_Init()`) : GPIO en AF12 avec pull-up, VDDIO2 pour le port G, puis `HAL_SRAM_Init()` en mode A. Timings à 80 MHz : **ADDSET = 4, DATAST = 6, BUSTURN = 1**, soit 50 + 75 ns. Une lecture dure 125 ns, et l'impulsion NWE dure 87 ns pour un composant -70 (tAA = 70 ns). L'exemple ST utilise 5/3 ; on prend plus de marge en écriture, pour un coût négligeable (≈ 90 µs par bloc au lieu de 60).
+- **Pourquoi pas `BSP_SRAM_Init()`** (`stm32l496g_discovery_sram.c`) : la première version l'utilisait, et l'écran affichait « PSRAM : erreur @0x64000000 » sur la carte.
+  - Ce driver n'est appelé par aucun exemple ni aucune démo ST de la carte : seul l'exemple `FMC_SRAM`, qui fait sa propre init, a été validé.
+  - Il laisse `AddressHoldTime`, `CLKDivision` et `DataLatency` à 0. Or `FMC_NORSRAM_Timing_Init()` écrit `(CLKDivision - 1)` et `(DataLatency - 2)` : BTR2 reçoit 0xFFF00000 en plus (CLKDIV, DATLAT, ACCMOD et bits réservés à 1).
+  - Sa constante `SRAM_DEVICE_SIZE` (0x80000, commentée « MBytes ») compte en réalité des mots de 16 bits.
+  - Le driver a donc été retiré du projet, ainsi que le DMA1_Channel1 qu'il configurait.
 - Pas de MPU, pas de cache de données : la PSRAM s'utilise directement par pointeur (`volatile`), sans précaution particulière. La zone 0x60000000 de la carte mémoire par défaut du Cortex-M4 autorise lecture, écriture et exécution.
 - Effet de bord : le HAL règle le bit **WFDIS** (FIFO d'écriture du FMC désactivée) dans BCR1, qui est commun à toutes les banques. Les écritures vers l'écran attendent donc la fin de chaque accès. C'est sans effet visible.
 
 ### Test au démarrage (`App_PSRAM_Init`)
 
-1. **Taille** : on écrit 0x1234 en 0x64000000, puis 0xABCD en 0x64080000 (+512 Ko). Si la première valeur a été écrasée, les adresses se replient : la mémoire ne fait que 512 Ko.
-2. **Test complet**, en mots de 32 bits : on écrit `i × 0x9E3779B1 + 0x12345678` à l'indice `i`, on relit et on vérifie. On recommence ensuite avec le complément. Le motif dépend de l'adresse : il détecte une ligne d'adresse collée ou deux adresses repliées. Le complément fait basculer chaque bit de donnée dans les deux sens.
-3. Durée : environ 0,25 s pour 1 Mo. Le résultat s'affiche (« PSRAM 1024 Ko OK - anneau 16.3 s »). En cas d'erreur, la première adresse fautive est affichée en rouge et l'application continue sans enregistrement : les vu-mètres restent actifs.
+La première étape qui échoue affiche un diagnostic précis en rouge, sur la ligne d'état PSRAM :
+
+| Étape | Méthode | Message en cas d'échec | Interprétation |
+|---|---|---|---|
+| 1. Bus de données | Un 1 qui se déplace sur D0‑D15, à l'adresse 0. On écrit le complément à l'adresse 1 pour ne pas relire la valeur restée sur le bus | `PSRAM Dn: ecrit XXXX lu YYYY` | `lu FFFF` ou une valeur figée sur tous les bits : la mémoire ne répond pas (NE2/PG9, NOE, NWE, alimentation). Un seul bit faux : ligne Dn coupée ou en court-circuit |
+| 2. Taille | 0x1234 en 0, puis 0xABCD à +512 Ko. Si l'adresse 0 est écrasée, les adresses se replient | — | Taille fixée à 512 Ko (8,2 s) |
+| 3. Lignes d'adresse | On écrit aux offsets 2^k (k = 0 à 18, en mots de 16 bits) et on vérifie qu'une écriture ne touche que sa case | `PSRAM Ak: replie sur 0`, `Ak: collee a 0`, `Ak-Aj court-circuit` | Ligne d'adresse défectueuse ou broche FMC reconfigurée par un autre driver |
+| 4. Test complet | En mots de 32 bits : `i × 0x9E3779B1 + 0x12345678` à l'indice `i`, puis le complément | `PSRAM @offset: lu/attendu` | Défaut localisé, ou timings trop courts si les erreurs sont aléatoires |
+
+Le test complet dure environ 0,3 s pour 1 Mo. En cas de succès, l'écran affiche « PSRAM 1024 Ko OK - anneau 16.3 s ». En cas d'échec, l'application continue sans enregistrement, et les vu-mètres restent actifs.
 
 ### Organisation de la PSRAM
 
@@ -105,7 +116,7 @@ Ordre d'initialisation : LED2 → écran (MFX + FMC NE1) → PSRAM (FMC NE2) →
 
 ### Écriture (sous IT) et lecture (boucle principale)
 
-- `App_Rec_Store()` est appelée dans le callback audio, toutes les 16 ms. Elle copie 1 Ko par le CPU (256 écritures de 32 bits, soit 512 accès FMC), en environ **60 µs, 0,4 % du CPU**. C'est plus simple et plus sûr qu'un DMA lancé depuis l'IT, avec une charge négligeable.
+- `App_Rec_Store()` est appelée dans le callback audio, toutes les 16 ms. Elle copie 1 Ko par le CPU (256 écritures de 32 bits, soit 512 accès FMC), en environ **90 µs, 0,6 % du CPU**. C'est plus simple et plus sûr qu'un DMA lancé depuis l'IT, avec une charge négligeable.
 - `App_Plot_Update()` regarde, depuis la boucle principale, si une colonne est complète (`rec_total` avance de 5 blocs). Si oui, elle relit ses 5 Ko en PSRAM, calcule la crête de chaque micro, la convertit en `4·log2` (résolution d'un quart de bit, seuil à 2⁶ pour masquer le bruit de fond) et trace une barre verticale centrée. Elle dessine au plus 4 colonnes par passage, pour garder les vu-mètres fluides.
 - Accès concurrents : l'IT (PSRAM, NE2) peut interrompre la boucle principale au milieu d'un accès à l'écran (NE1). Ce n'est pas gênant : le FMC sérialise les accès du CPU, et l'écran ne voit que ceux sur NE1. Le bloc relu par la boucle principale ne peut être réécrit qu'au tour d'anneau suivant, 16 s plus tard.
 - Pause (SEL) : `App_Mic_ProcessHalf()` continue de calculer les crêtes, mais n'écrit plus en PSRAM. À la reprise, l'écriture repart de la position courante : l'enregistrement contient alors une coupure.
@@ -161,8 +172,8 @@ Avec 1 Mo de flash, il reste beaucoup de place. Contrairement au F7, la config D
 | LD2 clignote, plus rien ne répond | `BSP_ErrorHandler` : MFX absent ou I2C2 en défaut, ou bien débordement du traitement audio |
 | Texte rouge « Erreur init audio » | `BSP_AUDIO_IN_InitEx` ou `BSP_AUDIO_IN_Record` a échoué (horloge PLLSAI2, DFSDM, `malloc`) |
 | Vu-mètres à 0 en permanence | Callbacks non enregistrés, ou handlers DMA1_Channel4/5 absents |
-| « PSRAM : erreur @0x… » en rouge | Test PSRAM en échec à cette adresse : soudure, timings FMC, ou conflit sur une broche du FMC. L'application continue sans enregistrement |
-| « Test PSRAM... » reste affiché | Bloqué dans `BSP_SRAM_Init()` ou pendant le test : vérifier en debug |
+| Message rouge « PSRAM … » | Le test PSRAM a échoué : voir le tableau du §6 (Test au démarrage) pour l'interpréter. L'application continue sans enregistrement |
+| « Test PSRAM... » reste affiché | Bloqué pendant l'init FMC ou le test (`Error_Handler` si `HAL_SRAM_Init` échoue) : vérifier en debug |
 | Chronogramme vide, ligne d'état absente | La PSRAM est en défaut, ou l'init audio a échoué (`rec_enabled = 0`) |
 | SEL sans effet | Joystick non initialisé (`BSP_JOY_Init(JOY_MODE_GPIO)`), ou appui trop court entre deux passages de boucle |
 | `psram_to_wav.py` : « En-tête absent » | Le dump ne commence pas à 0x64000000, ou la PSRAM n'a pas été initialisée (carte remise à zéro) |

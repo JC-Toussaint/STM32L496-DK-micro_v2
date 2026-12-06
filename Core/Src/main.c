@@ -27,7 +27,6 @@
 #include "stm32l496g_discovery.h"
 #include "stm32l496g_discovery_lcd.h"
 #include "stm32l496g_discovery_audio.h"
-#include "stm32l496g_discovery_sram.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -58,7 +57,7 @@ typedef struct
 #define MIC_BUFFER_SIZE      (2U * MIC_FRAMES_PER_HALF * MIC_NB_CHANNELS) /* en mots 16 bits */
 
 /* PSRAM IS66WV51216EBLL : 512K x 16 bits = 1 Mo, FMC banque 1 NE2 (0x64000000) */
-#define PSRAM_BASE           SRAM_DEVICE_ADDR
+#define PSRAM_BASE           0x64000000U
 #define PSRAM_SIZE_MAX       (1024U * 1024U)
 /* Enregistrement : 1 bloc = 1 demi-buffer audio = 256 trames x 2 micros x 2 octets = 1 Ko (16 ms) */
 #define REC_BLOCK_BYTES      (MIC_FRAMES_PER_HALF * MIC_NB_CHANNELS * sizeof(int16_t))
@@ -107,7 +106,8 @@ static const uint16_t    mic_color[MIC_NB_CHANNELS] = { LCD_COLOR_GREEN, LCD_COL
 /* PSRAM et enregistrement */
 static volatile RecHeader_t *const rec_hdr = (volatile RecHeader_t *)PSRAM_BASE;
 static uint32_t psram_size = 0;          /* taille detectee et testee (octets), 0 = en defaut */
-static uint32_t psram_err_addr = 0;      /* premiere adresse en erreur au test               */
+static SRAM_HandleTypeDef hpsram;        /* FMC banque 1, NE2                                */
+static char     psram_err[64] = "";      /* diagnostic du test, affiche en cas d'echec       */
 static uint32_t rec_ring_blocks = 0;     /* taille de l'anneau en blocs                      */
 static uint32_t rec_blocks_per_col = 1;  /* blocs par colonne du chronogramme                */
 static uint32_t plot_w = 0;              /* largeur du chronogramme en colonnes              */
@@ -128,6 +128,7 @@ static void App_Mic_HalfTransfer(void);
 static void App_Mic_TransferComplete(void);
 static void App_LCD_DrawLevels(void);
 static uint32_t App_PSRAM_Init(void);
+static void App_PSRAM_FMC_Init(void);
 static void App_Rec_Init(void);
 static void App_Rec_Store(const int16_t *buf);
 static void App_Rec_SetPaused(uint8_t paused);
@@ -437,11 +438,98 @@ static void App_LCD_DrawLevels(void)
 /* ========================================================================== */
 
 /**
-  * @brief  Initialise le FMC pour la PSRAM (banque 1 NE2) puis la teste.
-  *         1) detection de la taille : si l'ecriture a +512 Ko ecrase l'adresse 0,
-  *            la memoire ne fait que 512 Ko (repliement d'adresses) ;
-  *         2) test complet : motif dependant de l'adresse (detecte les lignes
-  *            d'adresse collees ou repliees), puis son complement (lignes de donnees).
+  * @brief  Configure le FMC pour la PSRAM IS66WV51216EBLL (banque 1, NE2).
+  *         On n'utilise pas BSP_SRAM_Init() : ce driver ST n'est appele par aucun
+  *         exemple ni aucune demo de la carte, et il laisse AddressHoldTime,
+  *         CLKDivision et DataLatency a 0. Comme FMC_NORSRAM_Timing_Init() ecrit
+  *         (CLKDivision - 1) et (DataLatency - 2), BTR2 recoit alors 0xFFF00000 en plus.
+  *         Cette init suit l'exemple ST FMC_SRAM de la carte, avec des timings plus larges.
+  *         Les broches communes avec l'ecran (D0-D15, NOE, NWE, A18) sont deja
+  *         configurees par BSP_LCD_Init() : on les reconfigure a l'identique.
+  */
+static void App_PSRAM_FMC_Init(void)
+{
+  GPIO_InitTypeDef gpio = {0};
+  FMC_NORSRAM_TimingTypeDef timing = {0};
+
+  __HAL_RCC_FMC_CLK_ENABLE();
+  __HAL_RCC_GPIOD_CLK_ENABLE();
+  __HAL_RCC_GPIOE_CLK_ENABLE();
+  __HAL_RCC_GPIOF_CLK_ENABLE();
+  __HAL_RCC_GPIOG_CLK_ENABLE();
+  __HAL_RCC_PWR_CLK_ENABLE();
+  HAL_PWREx_EnableVddIO2();                /* le port G est alimente par VDDIO2 */
+
+  gpio.Mode      = GPIO_MODE_AF_PP;
+  gpio.Pull      = GPIO_PULLUP;
+  gpio.Speed     = GPIO_SPEED_FREQ_VERY_HIGH;
+  gpio.Alternate = GPIO_AF12_FMC;
+
+  /* Adresses A0-A9 (PF0-5, PF12-15), A10-A15 (PG0-5), A16-A18 (PD11-13) */
+  gpio.Pin = GPIO_PIN_0 | GPIO_PIN_1 | GPIO_PIN_2 | GPIO_PIN_3 | GPIO_PIN_4 | GPIO_PIN_5 |
+             GPIO_PIN_12 | GPIO_PIN_13 | GPIO_PIN_14 | GPIO_PIN_15;
+  HAL_GPIO_Init(GPIOF, &gpio);
+  gpio.Pin = GPIO_PIN_0 | GPIO_PIN_1 | GPIO_PIN_2 | GPIO_PIN_3 | GPIO_PIN_4 | GPIO_PIN_5;
+  HAL_GPIO_Init(GPIOG, &gpio);
+  gpio.Pin = GPIO_PIN_11 | GPIO_PIN_12 | GPIO_PIN_13;
+  HAL_GPIO_Init(GPIOD, &gpio);
+  /* Donnees D0-D3, D13-D15 (PD0, 1, 8, 9, 10, 14, 15), D4-D12 (PE7-15), NOE/NWE (PD4/5) */
+  gpio.Pin = GPIO_PIN_0 | GPIO_PIN_1 | GPIO_PIN_4 | GPIO_PIN_5 | GPIO_PIN_8 | GPIO_PIN_9 |
+             GPIO_PIN_10 | GPIO_PIN_14 | GPIO_PIN_15;
+  HAL_GPIO_Init(GPIOD, &gpio);
+  gpio.Pin = GPIO_PIN_7 | GPIO_PIN_8 | GPIO_PIN_9 | GPIO_PIN_10 | GPIO_PIN_11 |
+             GPIO_PIN_12 | GPIO_PIN_13 | GPIO_PIN_14 | GPIO_PIN_15;
+  HAL_GPIO_Init(GPIOE, &gpio);
+  /* NBL0/NBL1 (PE0/PE1), NE2 (PG9) */
+  gpio.Pin = GPIO_PIN_0 | GPIO_PIN_1;
+  HAL_GPIO_Init(GPIOE, &gpio);
+  gpio.Pin = GPIO_PIN_9;
+  HAL_GPIO_Init(GPIOG, &gpio);
+
+  /* Timings en mode A, HCLK = 80 MHz (12,5 ns) : composant -70 (tAA = 70 ns, tPWE >= 50 ns)
+     ADDSET 4 (50 ns) + DATAST 6 (75 ns) : lecture en 125 ns, impulsion NWE de 87 ns. */
+  timing.AddressSetupTime      = 4;
+  timing.AddressHoldTime       = 1;      /* ignore en mode A, mais valeur valide   */
+  timing.DataSetupTime         = 6;
+  timing.BusTurnAroundDuration = 1;
+  timing.CLKDivision           = 2;      /* ignore en asynchrone, mais doit etre >= 1 */
+  timing.DataLatency           = 2;      /* idem, doit etre >= 2                    */
+  timing.AccessMode            = FMC_ACCESS_MODE_A;
+
+  hpsram.Instance                = FMC_NORSRAM_DEVICE;
+  hpsram.Extended                = FMC_NORSRAM_EXTENDED_DEVICE;
+  hpsram.Init.NSBank             = FMC_NORSRAM_BANK2;
+  hpsram.Init.DataAddressMux     = FMC_DATA_ADDRESS_MUX_DISABLE;
+  hpsram.Init.MemoryType         = FMC_MEMORY_TYPE_SRAM;
+  hpsram.Init.MemoryDataWidth    = FMC_NORSRAM_MEM_BUS_WIDTH_16;
+  hpsram.Init.BurstAccessMode    = FMC_BURST_ACCESS_MODE_DISABLE;
+  hpsram.Init.WaitSignalPolarity = FMC_WAIT_SIGNAL_POLARITY_LOW;
+  hpsram.Init.WaitSignalActive   = FMC_WAIT_TIMING_BEFORE_WS;
+  hpsram.Init.WriteOperation     = FMC_WRITE_OPERATION_ENABLE;
+  hpsram.Init.WaitSignal         = FMC_WAIT_SIGNAL_DISABLE;
+  hpsram.Init.ExtendedMode       = FMC_EXTENDED_MODE_DISABLE;
+  hpsram.Init.AsynchronousWait   = FMC_ASYNCHRONOUS_WAIT_DISABLE;
+  hpsram.Init.WriteBurst         = FMC_WRITE_BURST_DISABLE;
+  hpsram.Init.ContinuousClock    = FMC_CONTINUOUS_CLOCK_SYNC_ONLY;
+  hpsram.Init.WriteFifo          = FMC_WRITE_FIFO_DISABLE;   /* comme l'ecran (BCR1 commun) */
+  hpsram.Init.PageSize           = FMC_PAGE_SIZE_NONE;
+
+  if (HAL_SRAM_Init(&hpsram, &timing, &timing) != HAL_OK)
+  {
+    Error_Handler();
+  }
+}
+
+/**
+  * @brief  Initialise puis teste la PSRAM, en 4 etapes. La premiere qui echoue
+  *         remplit psram_err avec un diagnostic precis :
+  *         1) bus de donnees : un 1 qui se deplace sur les 16 bits, a l'adresse 0
+  *            (« lu FFFF » partout = la memoire ne repond pas : NE2, NOE, alimentation) ;
+  *         2) taille : si l'ecriture a +512 Ko ecrase l'adresse 0, la memoire ne
+  *            fait que 512 Ko ;
+  *         3) lignes d'adresse : une ecriture a l'offset 2^k ne doit modifier
+  *            que cette case (detecte une ligne Ak collee ou en court-circuit) ;
+  *         4) test complet : motif dependant de l'adresse, puis son complement.
   * @retval Taille utilisable en octets, 0 si la PSRAM est en defaut.
   */
 static uint32_t App_PSRAM_Init(void)
@@ -450,13 +538,24 @@ static uint32_t App_PSRAM_Init(void)
   volatile uint32_t *const p32 = (volatile uint32_t *)PSRAM_BASE;
   uint32_t size = PSRAM_SIZE_MAX;
 
-  if (BSP_SRAM_Init() != SRAM_OK)
+  App_PSRAM_FMC_Init();
+
+  /* 1) Bus de donnees */
+  for (uint32_t b = 0; b < 16U; b++)
   {
-    psram_err_addr = PSRAM_BASE;
-    return 0;
+    uint16_t v = (uint16_t)(1U << b);
+    p16[0] = v;
+    p16[1] = (uint16_t)~v;               /* evite de relire la valeur restee sur le bus */
+    uint16_t r = p16[0];
+    if (r != v)
+    {
+      snprintf(psram_err, sizeof(psram_err), "PSRAM D%lu: ecrit %04X lu %04X",
+               (unsigned long)b, (unsigned)v, (unsigned)r);
+      return 0;
+    }
   }
 
-  /* 1) Taille */
+  /* 2) Taille */
   p16[0] = 0x1234U;
   p16[(PSRAM_SIZE_MAX / 2U) / sizeof(uint16_t)] = 0xABCDU;
   if (p16[0] == 0xABCDU)
@@ -464,7 +563,43 @@ static uint32_t App_PSRAM_Init(void)
     size = PSRAM_SIZE_MAX / 2U;
   }
 
-  /* 2) Test complet, en mots de 32 bits (le FMC fait 2 acces 16 bits) */
+  /* 3) Lignes d'adresse : offsets (en mots de 16 bits) 0 et 2^k, k = 0..nlines-1 */
+  const uint32_t nlines = (size == PSRAM_SIZE_MAX) ? 19U : 18U;
+  for (uint32_t k = 0; k < nlines; k++)
+  {
+    p16[1UL << k] = 0xAAAAU;
+  }
+  p16[0] = 0x5555U;
+  for (uint32_t k = 0; k < nlines; k++)
+  {
+    if (p16[1UL << k] != 0xAAAAU)
+    {
+      snprintf(psram_err, sizeof(psram_err), "PSRAM A%lu: replie sur 0", (unsigned long)k);
+      return 0;
+    }
+  }
+  p16[0] = 0xAAAAU;
+  for (uint32_t k = 0; k < nlines; k++)
+  {
+    p16[1UL << k] = 0x5555U;
+    for (uint32_t j = 0; j < nlines; j++)
+    {
+      if ((j != k) && (p16[1UL << j] != 0xAAAAU))
+      {
+        snprintf(psram_err, sizeof(psram_err), "PSRAM A%lu-A%lu court-circuit",
+                 (unsigned long)k, (unsigned long)j);
+        return 0;
+      }
+    }
+    if (p16[0] != 0xAAAAU)
+    {
+      snprintf(psram_err, sizeof(psram_err), "PSRAM A%lu: collee a 0", (unsigned long)k);
+      return 0;
+    }
+    p16[1UL << k] = 0xAAAAU;
+  }
+
+  /* 4) Test complet, en mots de 32 bits (le FMC fait 2 acces 16 bits) */
   const uint32_t nwords = size / sizeof(uint32_t);
   for (uint32_t pass = 0; pass < 2U; pass++)
   {
@@ -475,9 +610,12 @@ static uint32_t App_PSRAM_Init(void)
     }
     for (uint32_t i = 0; i < nwords; i++)
     {
-      if (p32[i] != ((i * 0x9E3779B1U + 0x12345678U) ^ inv))
+      uint32_t expected = (i * 0x9E3779B1U + 0x12345678U) ^ inv;
+      uint32_t r = p32[i];
+      if (r != expected)
       {
-        psram_err_addr = PSRAM_BASE + i * sizeof(uint32_t);
+        snprintf(psram_err, sizeof(psram_err), "PSRAM @%05lX: %08lX/%08lX",
+                 (unsigned long)(i * sizeof(uint32_t)), (unsigned long)r, (unsigned long)expected);
         return 0;
       }
     }
@@ -503,9 +641,8 @@ static void App_Rec_Init(void)
   BSP_LCD_FillRect(0, PSRAM_Y, 240, 12);
   if (psram_size == 0U)
   {
-    snprintf(txt, sizeof(txt), "PSRAM : erreur @0x%08lX", (unsigned long)psram_err_addr);
     BSP_LCD_SetTextColor(LCD_COLOR_RED);
-    BSP_LCD_DisplayStringAt(0, PSRAM_Y, (uint8_t *)txt, CENTER_MODE);
+    BSP_LCD_DisplayStringAt(0, PSRAM_Y, (uint8_t *)psram_err, CENTER_MODE);
     rec_enabled = 0;
     return;
   }
@@ -550,7 +687,7 @@ static void App_Rec_Init(void)
 
 /**
   * @brief  Copie un demi-buffer audio (1 Ko) dans le bloc courant de l'anneau.
-  *         Appele sous IT DMA : 256 ecritures 32 bits, environ 60 us a 80 MHz.
+  *         Appele sous IT DMA : 256 ecritures 32 bits, environ 90 us a 80 MHz.
   */
 static void App_Rec_Store(const int16_t *buf)
 {

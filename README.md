@@ -91,7 +91,7 @@ Brancher la carte par le connecteur USB du **ST-LINK**, puis *Run* ou *Debug* da
 
 ```
 Core/                                Code applicatif (main.c, interruptions, config HAL, startup)
-Drivers/BSP/STM32L496G-Discovery/    Drivers ST de la carte : discovery, lcd, io (MFX), audio, sram (PSRAM)
+Drivers/BSP/STM32L496G-Discovery/    Drivers ST de la carte : discovery, lcd, io (MFX), audio
 Drivers/BSP/Components/              Composants : st7789h2, mfxstm32l152, cs42l51, Common
 Drivers/STM32L4xx_HAL_Driver/        HAL ST (uniquement les modules utilisés)
 Drivers/CMSIS/                       CMSIS
@@ -108,7 +108,7 @@ Le code ajouté est rangé dans les blocs `/* USER CODE BEGIN … */`, comme dan
 | Symptôme | Cause probable |
 |---|---|
 | LD2 (verte) clignote vite (100 ms) | Écran non détecté |
-| « PSRAM : erreur @0x… » en rouge | Test PSRAM en échec : l'application continue sans enregistrement |
+| Message rouge « PSRAM … » | Test PSRAM en échec : le message indique l'étape (bus de données, ligne d'adresse, case précise), voir dev-note §6 |
 | LD2 clignote, programme figé, IT coupées | `BSP_ErrorHandler` : MFX/I2C2 ne répond pas, ou traitement audio trop long (débordement DMA) |
 | Texte rouge « Erreur init audio » | Échec de l'init DFSDM / horloge PLLSAI2, ou `malloc` du BSP en échec (tas trop petit) |
 | LD2 éteinte, « PAUSE » affiché | Enregistrement en pause : appuyer sur SEL |

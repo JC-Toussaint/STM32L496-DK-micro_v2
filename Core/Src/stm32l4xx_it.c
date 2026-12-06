@@ -13,7 +13,6 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "stm32l496g_discovery_audio.h"
-#include "stm32l496g_discovery_sram.h"
 /* USER CODE END Includes */
 
 /******************************************************************************/
@@ -129,13 +128,4 @@ void DMA1_Channel5_IRQHandler(void)
   HAL_DMA_IRQHandler(BSP_AUDIO_hDfsdmRightFilter.hdmaReg);
 }
 
-/**
-  * @brief DMA memoire -> memoire de la PSRAM. BSP_SRAM_Init() configure ce canal
-  *        et active son IT ; l'application copie en PSRAM par le CPU, mais le
-  *        handler est la au cas ou BSP_SRAM_ReadData_DMA/WriteData_DMA serait utilise.
-  */
-void DMA1_Channel1_IRQHandler(void)
-{
-  BSP_SRAM_DMA_IRQHandler();
-}
 /* USER CODE END 1 */
