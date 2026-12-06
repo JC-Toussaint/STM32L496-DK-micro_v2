@@ -6,6 +6,16 @@ Projet de référence : `../STM32L496-DK-micro_v1` (lui-même dérivé de `../ST
 
 **v2** : l'application utilise la **PSRAM externe de 1 Mo** de la carte. Elle la teste au démarrage, y enregistre en continu les 2 micros dans un anneau d'environ 16 s, puis relit cet anneau pour afficher un chronogramme. L'enregistrement peut être figé avec le joystick et exporté en WAV (voir §6). Les sections 3 à 5 (micros, horloges, écran) sont inchangées par rapport à la v1.
 
+### État de validation sur carte (décembre 2026)
+
+| Fonction | État |
+|---|---|
+| Écran « Hello World! » et vu-mètres des 2 micros | ✅ Validé |
+| Init FMC et test complet de la PSRAM (« PSRAM 1024 Ko OK ») | ✅ Validé, après abandon de `BSP_SRAM_Init()` (voir §6) |
+| Enregistrement en anneau et chronogramme relu depuis la PSRAM | ✅ Validé |
+| Pause / reprise par le bouton SEL du joystick | ✅ Validé |
+| Export WAV (`dump binary memory` + `scripts/psram_to_wav.py`) | ⏳ Pas encore testé sur carte. Script vérifié seulement sur un dump fabriqué |
+
 ## 1. Ce que fait le programme
 
 - Affiche **« Hello World! »** sur l'écran 240×240 (contrôleur ST7789H2, piloté par le FMC).

@@ -11,6 +11,8 @@ Projet STM32CubeIDE pour la carte **32L496GDISCOVERY** (STM32L496AGI6). Il :
 
 Cette version reprend `STM32L496-DK-micro_v1` (Hello World + vu-mètres), elle-même dérivée de `STM32F7308-DK-micro_v1`. Les détails sont dans [dev-note.md](dev-note.md), §6 pour la PSRAM.
 
+**État** : écran, vu-mètres, test PSRAM, chronogramme et pause SEL validés sur carte. L'export WAV n'est pas encore testé sur carte (voir dev-note).
+
 ## Matériel et logiciels
 
 | | |
